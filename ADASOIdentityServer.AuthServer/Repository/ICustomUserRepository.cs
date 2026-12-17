@@ -12,6 +12,8 @@ namespace ADASOIdentityServer.AuthServer.Repository
     {
         Task<bool> Validate(string email, string password);
 
+        Task<bool> HasMultipleActiveMemberships(string email);
+
         Task<CustomUser> FindById(int id);
 
         Task<CustomUser> FindByEmail(string email);

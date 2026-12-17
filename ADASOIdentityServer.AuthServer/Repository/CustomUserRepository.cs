@@ -18,13 +18,16 @@ namespace ADASOIdentityServer.AuthServer.Repository
         }
         public async Task<CustomUser> FindByEmail(string email)
         {
-            var user = await _context.Users                
+            var normalizedEmail = NormalizeEmail(email);
+            var user = await _context.Users
                 .Include(u => u.Role)
                 .Include(u => u.UserProjects)
                     .ThenInclude(up => up.Project)
                     .ThenInclude(up => up.UserProjects)
                     .ThenInclude(upr => upr.UserProjectRole)
-                .FirstOrDefaultAsync(x => x.Email == email);
+                .Where(x => x.Email == normalizedEmail && x.IsActive != false)
+                .OrderBy(x => x.Id)
+                .FirstOrDefaultAsync();
 
             if (user == null) return null;
 
@@ -37,6 +40,7 @@ namespace ADASOIdentityServer.AuthServer.Repository
                 Password = user.Password,
                 EmailConfirmed = user.EmailConfirmed,
                 EmailConfirmationCode = user.EmailConfirmationCode,
+                EmailConfirmationExpiry = user.EmailConfirmationExpiry,
                 UserName = user.Name + " " + user.Surname,
                 Role = user.Role?.Name,
                 TobbMerkezSube = user.TobbMerkezSube,
@@ -57,7 +61,7 @@ namespace ADASOIdentityServer.AuthServer.Repository
                 .Include(u => u.UserProjects)
                     .ThenInclude(up => up.UserProjectRole)
                         .ThenInclude(upr => upr.ProjectRole)
-                .FirstOrDefaultAsync(u => u.Id == id);
+                .FirstOrDefaultAsync(u => u.Id == id && u.IsActive != false);
 
             if (user == null) return null;
 
@@ -105,7 +109,31 @@ namespace ADASOIdentityServer.AuthServer.Repository
 
         public async Task<bool> Validate(string email, string password)
         {
-            return await _context.Users.AnyAsync(x => x.Email == email && x.Password == password);
+            var normalizedEmail = NormalizeEmail(email);
+            if (await HasMultipleActiveMemberships(normalizedEmail))
+            {
+                return false;
+            }
+
+            return await _context.Users.AnyAsync(x =>
+                x.Email == normalizedEmail &&
+                x.Password == password &&
+                x.IsActive != false &&
+                // Mevcut kullanıcılar şifre sıfırlama sürecinde dahi mevcut parolalarıyla
+                // giriş yapmaya devam eder. Sadece yeni dış üyelikte oluşturulan SIGNUP
+                // doğrulama kodu girişe engel olur.
+                (x.EmailConfirmed == true ||
+                 x.EmailConfirmationCode == null ||
+                 !x.EmailConfirmationCode.StartsWith("SIGNUP-")));
+        }
+
+        public async Task<bool> HasMultipleActiveMemberships(string email)
+        {
+            var normalizedEmail = NormalizeEmail(email);
+            return await _context.Users
+                .Where(x => x.UserTypeId == 2 && x.Email == normalizedEmail && x.IsActive != false)
+                .Take(2)
+                .CountAsync() > 1;
         }
         public async Task<List<SystemApiResources>> GetListSystemApiResourceAsync()
         {
@@ -140,6 +168,11 @@ namespace ADASOIdentityServer.AuthServer.Repository
         public async Task<bool> ExistUser(string email)
         {
             return await _context.Users.AnyAsync(x => x.Email == email);
+        }
+
+        private static string NormalizeEmail(string email)
+        {
+            return (email ?? string.Empty).Trim();
         }
 
         //AddUser
@@ -187,8 +220,8 @@ namespace ADASOIdentityServer.AuthServer.Repository
             existingUser.Surname = user.UserName.Split(" ").Length > 1 ? user.UserName.Split(" ")[1] : "";
             existingUser.Email = user.Email;
             existingUser.EmailConfirmed = user.EmailConfirmed ?? existingUser.EmailConfirmed;
-            existingUser.EmailConfirmationCode = user.EmailConfirmationCode ?? existingUser.EmailConfirmationCode;
-            existingUser.EmailConfirmationExpiry = user.EmailConfirmationExpiry ?? existingUser.EmailConfirmationExpiry;
+            existingUser.EmailConfirmationCode = user.EmailConfirmationCode;
+            existingUser.EmailConfirmationExpiry = user.EmailConfirmationExpiry;
 
             if (!string.IsNullOrEmpty(user.Password))
             {

@@ -48,6 +48,7 @@ app.UseIdentityServer();
 app.UseAuthorization();
 
 // === Endpoint mapping ===
+app.MapControllers();
 app.MapControllerRoute(
     name: "default",
     pattern: "{controller=Home}/{action=Index}/{id?}"

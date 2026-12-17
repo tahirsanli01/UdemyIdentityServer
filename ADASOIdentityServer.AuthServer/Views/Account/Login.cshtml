@@ -18,7 +18,13 @@
         <input type="hidden" asp-for="ReturnUrl" />
 
         <div class="fv-row mb-8">
-            <partial name="_ValidationSummary" />
+            @if (!ViewContext.ModelState.IsValid)
+            {
+                <div class="alert alert-danger text-danger" role="alert">
+                    <strong>Önemli Bilgilendirme</strong>
+                    <div asp-validation-summary="All" class="text-danger"></div>
+                </div>
+            }
         </div>
         <div class="fv-row mb-8">
             <label class="form-label fs-6 fw-bold text-gray-900">Email</label>

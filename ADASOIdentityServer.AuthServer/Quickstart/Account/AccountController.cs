@@ -120,6 +120,18 @@ namespace IdentityServerHost.Quickstart.UI
 
             if (ModelState.IsValid)
             {
+                if (await _customUserRepository.HasMultipleActiveMemberships(model.Email))
+                {
+                    ModelState.AddModelError(string.Empty,
+                        "E-posta adresiniz birden fazla firmaya kayıtlı olduğu için giriş işlemi tamamlanamadı. " +
+                        "Lütfen sicil birimimizle sicil@adaso.org.tr üzerinden iletişime geçiniz.");
+                    ModelState.AddModelError(string.Empty,
+                        "Firma unvanınızı, firma yetkili e-posta adresinizi ve oda sicil numaranızı " +
+                        "yetkili beyanı olarak KEP adresinizden adanasanayiodasi@hs01.kep.tr adresine iletebilirsiniz.");
+                    var conflictVm = await BuildLoginViewModelAsync(model);
+                    return View(conflictVm);
+                }
+
                 // validate username/password against in-memory store
                 if (await _customUserRepository.Validate(model.Email, model.Password))
                 {
@@ -221,48 +233,55 @@ namespace IdentityServerHost.Quickstart.UI
 
                 if (user == null || !existingUsers)
                 {
-                    var token = Guid.NewGuid().ToString();
+                    var isInternalStaff = IsInternalStaffEmail(model.Email);
+                    // Bu ön ek yalnız yeni dış üye doğrulamalarında kullanılır.
+                    // Şifre sıfırlama kodları mevcut hesabın girişini engellemez.
+                    var token = isInternalStaff ? null : "SIGNUP-" + Guid.NewGuid().ToString("N");
 
                     CustomUser customuser = new CustomUser
                     {
                         UserName = model.Name + " " + model.Surname,
                         Email = model.Email,
                         Password = model.Password,
+                        // ADASO personel e-posta hesapları kurum tarafından yönetilir.
+                        // Bu hesaplarda ikinci bir e-posta doğrulama adımı istenmez.
+                        EmailConfirmed = isInternalStaff,
                         EmailConfirmationCode = token,
-                        EmailConfirmationExpiry = DateTime.UtcNow.AddHours(24)
+                        EmailConfirmationExpiry = isInternalStaff ? null : DateTime.UtcNow.AddHours(24)
                     };
 
                     var newUser = await _customUserRepository.AddUser(customuser);
 
-                    var callbackUrl = Url.Action("ConfirmEmail", "Account",
-                                      new { userId = newUser.Id, code = token, return_url = model.ReturnUrl },
-                                      protocol: HttpContext.Request.Scheme);
-
-                    var contact = new ConfirmEmailModel
+                    if (!isInternalStaff)
                     {
-                        UserName = newUser.UserName,
-                        CallbackUrl = callbackUrl,
-                        ReturnUrl = model.ReturnUrl
-                    };
+                        var callbackUrl = Url.Action("ConfirmEmail", "Account",
+                                          new { userId = newUser.Id, code = token, return_url = model.ReturnUrl },
+                                          protocol: HttpContext.Request.Scheme);
 
-                    var emailBody = await _razorViewToStringRenderer.RenderViewToStringAsync(ControllerContext, "~/Views/Shared/EmailTemplate_ConfirmEmail.cshtml", contact);
+                        var contact = new ConfirmEmailModel
+                        {
+                            UserName = newUser.UserName,
+                            CallbackUrl = callbackUrl,
+                            ReturnUrl = model.ReturnUrl
+                        };
 
+                        var emailBody = await _razorViewToStringRenderer.RenderViewToStringAsync(ControllerContext, "~/Views/Shared/EmailTemplate_ConfirmEmail.cshtml", contact);
+                        var delivery = await _emailService.SendEmailAsync(new EmailDto
+                        {
+                            Subject = "Hesap Doğrulama",
+                            Email = newUser.Email,
+                            FullName = newUser.UserName,
+                            Body = emailBody
+                        });
 
-                    var emailDto = new EmailDto
-                    {
-                        Subject = "Hesap Doğrulama",
-                        Email = newUser.Email,
-                        FullName = newUser.UserName,
-                        Body = emailBody
-                    };
+                        if (!delivery.IsSuccess)
+                        {
+                            ModelState.AddModelError(string.Empty, "Doğrulama e-postası gönderilemedi. Lütfen daha sonra tekrar deneyiniz.");
+                            return View(model);
+                        }
 
-                    await _emailService.SendEmailAsync(emailDto);
-
-                    if ((newUser.EmailConfirmed == null || newUser.EmailConfirmed == false) && newUser.EmailConfirmationExpiry > DateTime.UtcNow)
-                    {
-                        ModelState.AddModelError(string.Empty, "E-posta adresinize, e-posta doğrulamasıyla ilgili bir mesaj gönderdik. Lütfen e-postanızı doğrulayarak giriş işlemini tamamlayınız.");
-
-                        model.ReturnUrl = "/sign-up";
+                        ModelState.AddModelError(string.Empty, "E-posta adresinize hesap doğrulama bağlantısı gönderildi. Lütfen bağlantıyı açarak giriş işlemini tamamlayınız.");
+                        model.Email = string.Empty;
                         return View(model);
                     }
 
@@ -376,6 +395,7 @@ namespace IdentityServerHost.Quickstart.UI
             {
                 user.EmailConfirmed = true;
                 user.EmailConfirmationCode = null; // token bir kere kullanılmalı
+                user.EmailConfirmationExpiry = null;
                 await _customUserRepository.UpdateUser(user);
 
                 var loginViewModel = new LoginViewModel
@@ -410,7 +430,9 @@ namespace IdentityServerHost.Quickstart.UI
             {
                 var user = await _customUserRepository.FindByEmail(model.Email);
 
-                if (user != null && user.EmailConfirmed == true)
+                // Şifre sıfırlama bağlantısının kendisi e-posta sahipliğini doğrular.
+                // Bu nedenle eski üyeler/personel için EmailConfirmed koşulu aranmaz.
+                if (user != null)
                 {
                     var token = Guid.NewGuid().ToString();
                     user.EmailConfirmationCode = token;
@@ -424,6 +446,9 @@ namespace IdentityServerHost.Quickstart.UI
                     var contact = new ResetPasswordModel
                     {
                         UserName = user.UserName,
+                        Email = user.Email,
+                        MembershipName = user.UserName,
+                        IsInitialPasswordSetup = false,
                         CallbackUrl = callbackUrl
                     };
 
@@ -437,7 +462,12 @@ namespace IdentityServerHost.Quickstart.UI
                         Body = emailBody
                     };
 
-                    await _emailService.SendEmailAsync(emailDto);
+                    var delivery = await _emailService.SendEmailAsync(emailDto);
+                    if (!delivery.IsSuccess)
+                    {
+                        ModelState.AddModelError(string.Empty, "Şifre sıfırlama e-postası gönderilemedi. Lütfen daha sonra tekrar deneyiniz.");
+                        return View(model);
+                    }
 
                     ModelState.AddModelError(string.Empty, "E-posta adresinize, şifre sıfırlama ile ilgili bir mesaj gönderdik. Lütfen e-postanızı kontrol ediniz.");
 
@@ -456,7 +486,9 @@ namespace IdentityServerHost.Quickstart.UI
 
             var user = await _customUserRepository.FindById(userId);
 
-            if (user !=null && user.EmailConfirmed==true)
+            // İlk parola belirleme bağlantısı, e-posta doğrulamasını da tamamlar.
+            // Bu nedenle doğrulama durumu yerine tek kullanımlık token doğrulanır.
+            if (user != null)
             {
                 if (userId == 0 || string.IsNullOrEmpty(code))
                     return RedirectToAction("Index", "Home");
@@ -488,13 +520,15 @@ namespace IdentityServerHost.Quickstart.UI
             if (ModelState.IsValid)
             {
                 var user = await _customUserRepository.FindById(model.UserId);
-                if (user != null && user.EmailConfirmed == true)
+                if (user != null)
                 {
                     // Kod geçerliliğini kontrol et
                     if (user.EmailConfirmationCode == model.Code && user.EmailConfirmationExpiry > DateTime.UtcNow)
                     {
                         user.Password = model.Password;
+                        user.EmailConfirmed = true;
                         user.EmailConfirmationCode = null; // token bir kere kullanılmalı
+                        user.EmailConfirmationExpiry = null;
                         await _customUserRepository.UpdateUser(user);
                         var loginViewModel = new LoginViewModel
                         {
@@ -528,6 +562,10 @@ namespace IdentityServerHost.Quickstart.UI
         {
             return View();
         }
+
+        private static bool IsInternalStaffEmail(string? email) =>
+            !string.IsNullOrWhiteSpace(email) &&
+            email.Trim().EndsWith("@adaso.org.tr", StringComparison.OrdinalIgnoreCase);
 
         private async Task<LoginViewModel> BuildLoginViewModelAsync(string returnUrl)
         {
@@ -590,6 +628,7 @@ namespace IdentityServerHost.Quickstart.UI
         private async Task<LoginViewModel> BuildLoginViewModelAsync(LoginInputModel model)
         {
             var vm = await BuildLoginViewModelAsync(model.ReturnUrl);
+            vm.Email = model.Email;
             vm.Password = model.Password;
             vm.RememberLogin = model.RememberLogin;
             return vm;

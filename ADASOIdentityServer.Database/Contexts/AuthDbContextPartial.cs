@@ -1,4 +1,5 @@
-﻿using Microsoft.EntityFrameworkCore;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
 
 namespace ADASOIdentityServer.Database.Contexts
 {
@@ -6,12 +7,22 @@ namespace ADASOIdentityServer.Database.Contexts
     {
         protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
         {
-            //#if(Debug)
-            //optionsBuilder.UseSqlServer("Data Source=192.168.2.108;Initial Catalog=AuthDb;Persist Security Info=True;User ID=sa;Password=saw;TrustServerCertificate=True");
-            //#else
-            //optionsBuilder.UseSqlServer("Persist Security Info=False;Initial Catalog=AuthDb;Data Source=176.235.236.6; User ID=sa; Password=2656_Tahir;TrustServerCertificate=True;Encrypt=True");
-            //#endif
-            optionsBuilder.UseSqlServer("Persist Security Info=False;Initial Catalog=AuthDb;Data Source=176.235.236.6; User ID=sa; Password=2656_Tahir;TrustServerCertificate=True;Encrypt=True");
+            const string productionConnectionString = "Server=172.20.1.51,1433;Database=AuthDb;User Id=sa;Password=AdasoD@tA1966##!!;Encrypt=True;TrustServerCertificate=True";
+            var environment = Environment.GetEnvironmentVariable("DOTNET_ENVIRONMENT")
+                ?? Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT");
+
+            if (string.Equals(environment, "Development", StringComparison.OrdinalIgnoreCase))
+            {
+                var developmentConnectionString = new SqlConnectionStringBuilder(productionConnectionString)
+                {
+                    DataSource = "176.235.236.6"
+                };
+                optionsBuilder.UseSqlServer(developmentConnectionString.ConnectionString);
+            }
+            else
+            {
+                optionsBuilder.UseSqlServer(productionConnectionString);
+            }
             base.OnConfiguring(optionsBuilder);
         }
     }
